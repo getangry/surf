@@ -3,7 +3,6 @@ package surf
 import (
 	"context"
 	"net/http"
-	"sync"
 )
 
 // stateKey is the single context key under which per-request framework state
@@ -31,52 +30,22 @@ const inlineParams = 8
 // per-request state with a single r.WithContext call instead of one
 // context.WithValue per datum — the difference between ~12 allocations and 2.
 //
-// reqState IS pooled for performance. The Timeout middleware concern is handled
-// by the recycled flag: if a goroutine outlives ServeHTTP and tries to use a
-// recycled state, Value() returns nil for stateKey, causing handlers to fail
-// safely rather than writing through freed memory.
+// reqState is intentionally NOT pooled. Middleware such as Timeout detaches
+// the handler into a goroutine that can outlive ServeHTTP; recycling the
+// state would let that goroutine write through a freed ResponseWriter. A
+// per-request allocation keeps the object alive for exactly as long as
+// something references it.
 type reqState struct {
 	context.Context // the request's original context; provides Deadline/Done/Err
 	app             *App
 	rw              ResponseWriter
 	params          []paramKV
 	paramsBuf       [inlineParams]paramKV
-	recycled        bool // guard against use-after-recycle
-}
-
-var reqStatePool = sync.Pool{New: func() any {
-	st := &reqState{}
-	st.params = st.paramsBuf[:0]
-	return st
-}}
-
-// getReqState checks out a reqState from the pool.
-func getReqState(app *App, parent context.Context) *reqState {
-	st := reqStatePool.Get().(*reqState)
-	st.Context = parent
-	st.app = app
-	st.rw.initWriter(nil) // will be set by caller
-	st.params = st.paramsBuf[:0]
-	st.recycled = false
-	return st
-}
-
-// putReqState returns a reqState to the pool after resetting it.
-func putReqState(st *reqState) {
-	st.Context = nil
-	st.app = nil
-	st.rw.recycle()
-	st.params = st.paramsBuf[:0]
-	st.recycled = true
-	reqStatePool.Put(st)
 }
 
 // Value returns the reqState itself for stateKey, delegating everything else
 // to the embedded parent context.
 func (st *reqState) Value(key any) any {
-	if st.recycled {
-		return nil
-	}
 	if _, ok := key.(stateKey); ok {
 		return st
 	}
@@ -86,7 +55,9 @@ func (st *reqState) Value(key any) any {
 // newReqState creates the per-request state, parenting it on the request's
 // current context and pointing params at the inline buffer.
 func newReqState(app *App, parent context.Context) *reqState {
-	return getReqState(app, parent)
+	st := &reqState{Context: parent, app: app}
+	st.params = st.paramsBuf[:0]
+	return st
 }
 
 // stateFromRequest returns the reqState attached to r, or nil if r did not

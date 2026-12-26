@@ -589,7 +589,6 @@ func (app *App) serveRoute(w http.ResponseWriter, r *http.Request, rt *route, pa
 	st.rw.initWriter(w)
 	rw := &st.rw
 	r = r.WithContext(st)
-	defer putReqState(st)
 
 	for _, handler := range app.before {
 		if err := handler(rw, r); err != nil {
