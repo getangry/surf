@@ -72,6 +72,9 @@ func ctxAuth(next surf.CtxHandler) surf.CtxHandler {
 app.Handle("GET", "/me", profile, ctxAuth)
 ```
 
+Each `CtxMiddleware` is called once, when the route is registered. Keep
+per-request state inside the handler it returns.
+
 App-level standard `Middleware` (`app.Use(...)`) **still wraps fast routes**,
 so Recovery / CORS / Logging / Metrics keep working without changes.
 

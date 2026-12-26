@@ -34,6 +34,28 @@ go test -bench='BenchmarkParamRoute/surf-fast' -cpuprofile=cpu.prof -run='^$' -b
 go tool pprof -top -cum cpu.prof
 ```
 
+## Convenience layers
+
+`BenchmarkBoilerplate` measures each helper and middleware on its own (Apple
+M4, Go 1.27, mock writer; timings vary by about 10% between runs):
+
+| Layer | Before | After | Allocs |
+|---|---|---|---|
+| Prefixed request ID | 1213 ns | 349 ns | 12 → 5 |
+| CORS | 244 ns | 101 ns | 6 → 1 |
+| Request logger, level disabled | 190 ns | 42 ns | 2 → 0 |
+| Three `CtxMiddleware` | 57 ns | 38 ns | 3 → 0 |
+| Service lookup, 10 cores | 139 ns | 9 ns | 0 |
+| Full stack | 2610 ns | 1451 ns | 23 → 9 |
+
+Still expensive: `RequestLoggerInjector` (17 allocs with a request ID; it
+builds a logger even if the handler never logs), `Timeout` (10 allocs), and
+the lock in `MetricsRegistry` under parallel load.
+
+```sh
+go test -run '^$' -bench BenchmarkBoilerplate -benchmem .
+```
+
 ## Original profile findings
 
 CPU profile of `BenchmarkParamRoute/surf-fast` when the roadmap was written,

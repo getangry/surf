@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -613,24 +614,31 @@ func RequestID(prefix string) func(http.Handler) http.Handler {
 	}
 }
 
+// cachedHostname looks the hostname up once: it is a system call, and request
+// IDs need it on every request.
+var cachedHostname = sync.OnceValue(func() string {
+	hostname, _ := os.Hostname()
+	return hostname
+})
+
 // generateRequestID creates a unique request ID with sufficient entropy
 func generateRequestID(prefix string) string {
-	// Generate 16 random bytes (128 bits) for sufficient uniqueness
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	// 16 random bytes (128 bits) for sufficient uniqueness
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
 		// Fallback to timestamp-based ID if crypto/rand fails
 		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 	}
-	id := hex.EncodeToString(b)
+	var id [32]byte
+	hex.Encode(id[:], b[:])
 
-	if prefix != "" {
-		hostname, _ := os.Hostname()
-		if hostname != "" {
-			return fmt.Sprintf("%s-%s-%s", prefix, hostname, id)
-		}
-		return fmt.Sprintf("%s-%s", prefix, id)
+	if prefix == "" {
+		return string(id[:])
 	}
-	return id
+	if hostname := cachedHostname(); hostname != "" {
+		return prefix + "-" + hostname + "-" + string(id[:])
+	}
+	return prefix + "-" + string(id[:])
 }
 
 // RequestLoggerOptions configures the RequestLogger middleware behavior
@@ -675,6 +683,12 @@ func RequestLoggerWithOptions(opts *RequestLoggerOptions) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Nothing would be logged, so skip the bookkeeping.
+			if !opts.Logger.Enabled(context.Background(), opts.Level) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Wrap the response writer
 			rw := NewResponseWriter(w)
 			rw.StartTime = time.Now()
@@ -744,7 +758,7 @@ func RequestLoggerWithOptions(opts *RequestLoggerOptions) Middleware {
 			}
 
 			// Add any other custom data from ResponseWriter (thread-safe copy)
-			for key, value := range rw.CustomData() {
+			for key, value := range rw.customDataIfAny() {
 				if key != "request_id" { // Already handled above
 					attrs = append(attrs, slog.Any(key, value))
 				}

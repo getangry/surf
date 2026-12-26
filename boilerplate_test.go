@@ -1,0 +1,128 @@
+package surf
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+)
+
+// Both App.Handle and Group.Handle must apply CtxMiddleware, outermost first,
+// building the chain once and running it on every request.
+func TestCtxMiddlewareComposedOnce(t *testing.T) {
+	var built int
+	var order []string
+	mw := func(name string) CtxMiddleware {
+		return func(next CtxHandler) CtxHandler {
+			built++
+			return func(c *Context) error {
+				order = append(order, name)
+				return next(c)
+			}
+		}
+	}
+	h := func(c *Context) error { return c.NoContent(http.StatusNoContent) }
+
+	app := NewApp()
+	app.Handle("GET", "/app", h, mw("a"), mw("b"))
+	app.Group("/g").Handle("GET", "/grouped", h, mw("a"), mw("b"))
+
+	for _, path := range []string{"/app", "/g/grouped"} {
+		for i := 0; i < 3; i++ {
+			order = nil
+			app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+			if want := []string{"a", "b"}; !slices.Equal(order, want) {
+				t.Errorf("%s request %d ran %v, want %v", path, i, order, want)
+			}
+		}
+	}
+	if built != 4 {
+		t.Errorf("middleware built %d times, want 4 (once per registration)", built)
+	}
+}
+
+// CORS values share one backing array; adding to a header must not spill over.
+func TestCORSHeadersAreIndependent(t *testing.T) {
+	cfg := DefaultCORSConfig()
+	cfg.AllowOrigins = []string{"https://a.example"}
+	cfg.AllowCredentials = true
+	cfg.ExposeHeaders = []string{"X-One"}
+	h := CORS(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Origin", "https://a.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+
+	want := map[string]string{
+		"Access-Control-Allow-Origin":      "https://a.example",
+		"Access-Control-Allow-Methods":     "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, QUERY",
+		"Access-Control-Allow-Headers":     "Origin, Content-Type, Accept, Authorization, X-Requested-With",
+		"Access-Control-Expose-Headers":    "X-One",
+		"Access-Control-Allow-Credentials": "true",
+		"Access-Control-Max-Age":           "86400",
+	}
+	for k := range want {
+		w.Header().Add(k, "extra")
+	}
+	for k, v := range want {
+		if got := w.Header().Values(k); !slices.Equal(got, []string{v, "extra"}) {
+			t.Errorf("%s = %q, want [%q extra]", k, got, v)
+		}
+	}
+}
+
+func TestServicesConcurrentReadWrite(t *testing.T) {
+	app := NewApp()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); app.Set(i, i) }()
+		go func() { defer wg.Done(); app.GetService(i) }()
+	}
+	wg.Wait()
+	for i := 0; i < 16; i++ {
+		if got := app.GetService(i); got != i {
+			t.Errorf("service %d = %v; a concurrent Set was lost", i, got)
+		}
+	}
+}
+
+func TestRequestLoggerDisabledLevelStillServes(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	h := RequestLogger(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != http.StatusTeapot {
+		t.Errorf("status = %d, want 418", w.Code)
+	}
+}
+
+// Allocation ceilings for the cheap paths. They avoid sync.Pool, which drops
+// items at random under the race detector.
+func TestBoilerplateAllocations(t *testing.T) {
+	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	r := httptest.NewRequest("GET", "/", nil)
+	w := &nopWriter{h: http.Header{}}
+	cors, logger := CORSWithDefaults()(noop), RequestLogger(quiet)(noop)
+
+	for _, tc := range []struct {
+		name string
+		max  float64
+		fn   func()
+	}{
+		{"cors", 1, func() { cors.ServeHTTP(w, r) }},
+		{"disabled request logger", 0, func() { logger.ServeHTTP(w, r) }},
+		{"prefixed request id", 2, func() { generateRequestID("api") }},
+	} {
+		if got := testing.AllocsPerRun(200, tc.fn); got > tc.max {
+			t.Errorf("%s: %v allocs, want at most %v", tc.name, got, tc.max)
+		}
+	}
+}

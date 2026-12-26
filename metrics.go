@@ -97,7 +97,11 @@ func (m *MetricsRegistry) Middleware() Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt64(&m.inFlight, 1)
 			start := time.Now()
-			rw := NewResponseWriter(w)
+			// Only the status is needed, so an existing wrapper will do.
+			rw, ok := w.(*ResponseWriter)
+			if !ok {
+				rw = NewResponseWriter(w)
+			}
 
 			defer func() {
 				atomic.AddInt64(&m.inFlight, -1)
