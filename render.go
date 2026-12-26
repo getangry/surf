@@ -1,20 +1,49 @@
 package surf
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync"
 )
 
 // jsonContentType is the Content-Type set on every JSON response.
 const jsonContentType = "application/json; charset=utf-8"
 
+// maxPooledJSON caps the buffer size kept for reuse, so one large response does
+// not pin its memory in the pool.
+const maxPooledJSON = 64 << 10
+
+type jsonBuffer struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var jsonBufferPool = sync.Pool{New: func() any {
+	b := &jsonBuffer{}
+	b.enc = json.NewEncoder(&b.buf)
+	return b
+}}
+
 // JSON writes v as a JSON response with the given status code. It sets the
 // Content-Type header and returns any encoding error so a handler can simply
 // `return surf.JSON(w, 200, v)`.
+//
+// v is encoded before anything is sent. If encoding fails the response is left
+// untouched, so returning the error lets the error renderer respond.
 func JSON(w http.ResponseWriter, status int, v any) error {
+	b := jsonBufferPool.Get().(*jsonBuffer)
+	b.buf.Reset()
+	if err := b.enc.Encode(v); err != nil {
+		return err // drop b: a failed encoder is not worth reusing
+	}
 	setKnownHeader(w.Header(), headerContentType, jsonContentType)
 	w.WriteHeader(status)
-	return json.NewEncoder(w).Encode(v)
+	_, err := w.Write(b.buf.Bytes())
+	if b.buf.Cap() <= maxPooledJSON {
+		jsonBufferPool.Put(b)
+	}
+	return err
 }
 
 // JSONData writes v wrapped in a {"data": ...} envelope with status 200.

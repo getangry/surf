@@ -4,6 +4,15 @@ All notable changes to Surf are documented in this file.
 
 ## Unreleased
 
+### Responses
+
+#### Fixed
+
+- **A failed JSON encode now returns a 500.** `JSON` and its helpers sent the
+  status line before encoding, so an unencodable value (a `NaN`, a channel)
+  gave the client a `200` with an empty body and bypassed the error renderer.
+  The value is now encoded first; nothing is sent if that fails.
+
 ### Routing
 
 #### Added
