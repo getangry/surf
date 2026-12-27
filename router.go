@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // ErrRouteConflict is returned when a route pattern is already registered
@@ -566,9 +567,17 @@ func (app *App) runRoute(rw *ResponseWriter, r *http.Request, rt *route) error {
 		return rt.handler(rw, r)
 	}
 
-	var handlerErr error
+	// Middleware such as Timeout can return while the handler is still running
+	// in another goroutine, so its error is published under a lock.
+	var result struct {
+		mu  sync.Mutex
+		err error
+	}
 	final := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlerErr = rt.handler(w, r)
+		err := rt.handler(w, r)
+		result.mu.Lock()
+		result.err = err
+		result.mu.Unlock()
 	})
 
 	var h http.Handler = final
@@ -576,7 +585,9 @@ func (app *App) runRoute(rw *ResponseWriter, r *http.Request, rt *route) error {
 		h = rt.middlewares[i](h)
 	}
 	h.ServeHTTP(rw, r)
-	return handlerErr
+	result.mu.Lock()
+	defer result.mu.Unlock()
+	return result.err
 }
 
 // serveRoute runs the before/route/after pipeline for a standard HandlerFunc
