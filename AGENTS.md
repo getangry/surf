@@ -160,8 +160,7 @@ app.Handle("GET", "/users/:id", func(c *surf.Context) error {
   `Before`/`After`/`Use` middleware. Call **before** registering the affected
   routes.
 - `CtxMiddleware = func(CtxHandler) CtxHandler` — fast-path equivalent,
-  variadic on `App.Handle`. Called once per registration, so per-request
-  state belongs inside the returned handler.
+  variadic on `App.Handle`.
 
 ### Errors
 - Handlers return `error`. A returned error is rendered via `app.errorHandler`

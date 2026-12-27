@@ -13,16 +13,18 @@ import (
 	"testing"
 )
 
-// Both App.Handle and Group.Handle must apply CtxMiddleware, outermost first,
-// building the chain once and running it on every request.
-func TestCtxMiddlewareComposedOnce(t *testing.T) {
-	var built int
+// CtxMiddleware is called for every request, so state it keeps beside the
+// handler it returns must never reach another request.
+func TestCtxMiddlewareStateIsPerRequest(t *testing.T) {
 	var order []string
 	mw := func(name string) CtxMiddleware {
 		return func(next CtxHandler) CtxHandler {
-			built++
+			user := ""
 			return func(c *Context) error {
-				order = append(order, name)
+				if user == "" {
+					user = c.Request.Header.Get("X-User")
+				}
+				order = append(order, name+"="+user)
 				return next(c)
 			}
 		}
@@ -34,16 +36,15 @@ func TestCtxMiddlewareComposedOnce(t *testing.T) {
 	app.Group("/g").Handle("GET", "/grouped", h, mw("a"), mw("b"))
 
 	for _, path := range []string{"/app", "/g/grouped"} {
-		for i := 0; i < 3; i++ {
+		for _, user := range []string{"alice", "bob"} {
 			order = nil
-			app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
-			if want := []string{"a", "b"}; !slices.Equal(order, want) {
-				t.Errorf("%s request %d ran %v, want %v", path, i, order, want)
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set("X-User", user)
+			app.ServeHTTP(httptest.NewRecorder(), r)
+			if want := []string{"a=" + user, "b=" + user}; !slices.Equal(order, want) {
+				t.Errorf("%s as %s ran %v, want %v", path, user, order, want)
 			}
 		}
-	}
-	if built != 4 {
-		t.Errorf("middleware built %d times, want 4 (once per registration)", built)
 	}
 }
 

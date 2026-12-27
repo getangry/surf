@@ -14,9 +14,6 @@ type CtxHandler func(c *Context) error
 
 // CtxMiddleware wraps a CtxHandler. Compose fast-path middleware by passing
 // CtxMiddleware values to App.Handle; they run outermost-first.
-//
-// Each CtxMiddleware is called once, when the route is registered. Keep
-// per-request state inside the CtxHandler it returns, not beside it.
 type CtxMiddleware func(next CtxHandler) CtxHandler
 
 // Context is the argument to a fast-path handler. It bundles the request, a

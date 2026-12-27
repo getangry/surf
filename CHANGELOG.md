@@ -55,10 +55,8 @@ All notable changes to Surf are documented in this file.
 - **Cheaper middleware.** A stack of recovery, prefixed request ID, request
   logger, metrics and CORS drops from 23 to 10 allocations per request. The
   hostname in request IDs is read once per process, CORS values share one
-  allocation, the request logger no longer copies an empty map, and service lookups take no lock.
-- **`CtxMiddleware` is composed once, at registration**, instead of on every
-  request. Middleware that kept per-request state outside the `CtxHandler` it
-  returns must move that state inside.
+  allocation, the request logger no longer copies an empty map, and service
+  lookups take no lock.
 - **Iterative radix lookup.** `searchNodeKV` no longer recurses. It walks the
   tree with an explicit backtracking stack held inline (8 frames) on the
   goroutine stack, and pushes a frame only at a node that actually has an

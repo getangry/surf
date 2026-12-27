@@ -46,16 +46,17 @@ type Group struct {
 }
 
 // route represents a single route. A route carries either a standard handler
-// (with before/after handlers and Middleware) or a fast-path ctxHandler (already
-// wrapped in its CtxMiddleware) — never both.
+// (with before/after handlers and Middleware) or a fast-path ctxHandler (with
+// CtxMiddleware) — never both.
 type route struct {
-	pattern     string
-	handler     HandlerFunc
-	params      []string
-	before      []HandlerFunc
-	after       []HandlerFunc
-	middlewares []Middleware
-	ctxHandler  CtxHandler
+	pattern        string
+	handler        HandlerFunc
+	params         []string
+	before         []HandlerFunc
+	after          []HandlerFunc
+	middlewares    []Middleware
+	ctxHandler     CtxHandler
+	ctxMiddlewares []CtxMiddleware
 }
 
 // NewRouter creates a new router instance
@@ -112,12 +113,8 @@ func (r *Router) addRoute(method, pattern string, handler HandlerFunc, middlewar
 	})
 }
 
-// addCtxRoute registers a fast-path Context route. The middleware is composed
-// here, once, so serving a request does not rebuild the chain.
+// addCtxRoute registers a fast-path Context route.
 func (r *Router) addCtxRoute(method, pattern string, handler CtxHandler, middleware []CtxMiddleware) {
-	for i := len(middleware) - 1; i >= 0; i-- {
-		handler = middleware[i](handler)
-	}
 	if r.routes[method] == nil {
 		r.routes[method] = make(map[string]*route)
 	}
@@ -132,9 +129,10 @@ func (r *Router) addCtxRoute(method, pattern string, handler CtxHandler, middlew
 	}
 	params := extractParams(pattern)
 	rt := &route{
-		pattern:    pattern,
-		params:     params,
-		ctxHandler: handler,
+		pattern:        pattern,
+		params:         params,
+		ctxHandler:     handler,
+		ctxMiddlewares: middleware,
 	}
 	r.routes[method][pattern] = rt
 	r.trees[method].insert(pattern, rt)
@@ -510,7 +508,11 @@ func (app *App) serveCtx(c *Context, rt *route) {
 		}
 	}
 
-	if err := rt.ctxHandler(c); err != nil {
+	handler := rt.ctxHandler
+	for i := len(rt.ctxMiddlewares) - 1; i >= 0; i-- {
+		handler = rt.ctxMiddlewares[i](handler)
+	}
+	if err := handler(c); err != nil {
 		app.renderError(rw, r, err, "ctx.handler")
 		return
 	}
