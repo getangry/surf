@@ -42,6 +42,12 @@ All notable changes to Surf are documented in this file.
   set it on a specific response — e.g. a 415 — with **`surf.SetAcceptQuery(w,
   ...)`**.
 
+#### Fixed
+
+- **Data race when a route's `Timeout` fires as its handler returns.** The
+  request read the handler's error while the detached handler could still be
+  writing it. The error is now exchanged under a lock.
+
 #### Changed
 
 - **CORS no longer short-circuits every `OPTIONS` request.** Only genuine
