@@ -4,6 +4,16 @@ All notable changes to Surf are documented in this file.
 
 ## Unreleased
 
+### Responses
+
+#### Fixed
+
+- **A failed JSON encode now returns a 500.** `JSON` and its helpers sent the
+  status line before encoding, so an unencodable value (a `NaN`, a channel)
+  gave the client a `200` with an empty body and bypassed the error renderer.
+  The value is now encoded first. An error status (400 and up) is still sent
+  as before, without a body, so discarding the error never yields a `200`.
+
 ### Routing
 
 #### Added
@@ -42,6 +52,11 @@ All notable changes to Surf are documented in this file.
 
 #### Performance
 
+- **Cheaper middleware.** A stack of recovery, prefixed request ID, request
+  logger, metrics and CORS drops from 23 to 10 allocations per request. The
+  hostname in request IDs is read once per process, CORS values share one
+  allocation, the request logger no longer copies an empty map, and service
+  lookups take no lock.
 - **Iterative radix lookup.** `searchNodeKV` no longer recurses. It walks the
   tree with an explicit backtracking stack held inline (8 frames) on the
   goroutine stack, and pushes a frame only at a node that actually has an

@@ -3,10 +3,10 @@ package surf
 import (
 	"compress/gzip"
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,10 +50,26 @@ func CORS(config CORSConfig) Middleware {
 	allowMethods := strings.Join(config.AllowMethods, ", ")
 	allowHeaders := strings.Join(config.AllowHeaders, ", ")
 	exposeHeaders := strings.Join(config.ExposeHeaders, ", ")
+	maxAge := strconv.Itoa(config.MaxAge)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
+
+			// All CORS header values share one allocation, made only if one is
+			// set. Each slice is capped at its own element, so a later
+			// Header().Add on one header cannot overwrite the next. Keys passed
+			// to set must already be canonical.
+			var vals []string
+			h := w.Header()
+			set := func(key, value string) {
+				if vals == nil {
+					vals = make([]string, 0, 6)
+				}
+				vals = append(vals, value)
+				n := len(vals)
+				h[key] = vals[n-1 : n : n]
+			}
 
 			// Check if origin is allowed
 			allowed := false
@@ -66,16 +82,16 @@ func CORS(config CORSConfig) Middleware {
 				// cache on it so a shared cache cannot serve one origin's
 				// response to another.
 				if config.AllowCredentials && origin != "" {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
+					set("Access-Control-Allow-Origin", origin)
 					w.Header().Add(headerVary, "Origin")
 				} else {
-					w.Header().Set("Access-Control-Allow-Origin", "*")
+					set("Access-Control-Allow-Origin", "*")
 				}
 			} else {
 				for _, o := range config.AllowOrigins {
 					if o == origin {
 						allowed = true
-						w.Header().Set("Access-Control-Allow-Origin", origin)
+						set("Access-Control-Allow-Origin", origin)
 						// The response body depends on Origin; mark it so caches
 						// key on the header instead of poisoning across origins.
 						w.Header().Add(headerVary, "Origin")
@@ -91,19 +107,19 @@ func CORS(config CORSConfig) Middleware {
 
 			// Set CORS headers
 			if allowMethods != "" {
-				w.Header().Set("Access-Control-Allow-Methods", allowMethods)
+				set("Access-Control-Allow-Methods", allowMethods)
 			}
 			if allowHeaders != "" {
-				w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+				set("Access-Control-Allow-Headers", allowHeaders)
 			}
 			if exposeHeaders != "" {
-				w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
+				set("Access-Control-Expose-Headers", exposeHeaders)
 			}
 			if config.AllowCredentials {
-				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				set("Access-Control-Allow-Credentials", "true")
 			}
 			if config.MaxAge > 0 {
-				w.Header().Set("Access-Control-Max-Age", fmt.Sprintf("%d", config.MaxAge))
+				set("Access-Control-Max-Age", maxAge)
 			}
 
 			// Answer a genuine CORS preflight (one carrying

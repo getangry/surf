@@ -201,6 +201,17 @@ func (rw *ResponseWriter) CustomData() map[string]interface{} {
 	return copy
 }
 
+// customDataIfAny is CustomData without the map allocation when nothing is set.
+func (rw *ResponseWriter) customDataIfAny() map[string]interface{} {
+	rw.mu.RLock()
+	empty := len(rw.customData) == 0
+	rw.mu.RUnlock()
+	if empty {
+		return nil
+	}
+	return rw.CustomData()
+}
+
 // Hijack implements the http.Hijacker interface
 func (rw *ResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if hijacker, ok := rw.ResponseWriter.(http.Hijacker); ok {
