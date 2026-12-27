@@ -7,10 +7,12 @@ package surf
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -41,8 +43,8 @@ type App struct {
 	logger           *slog.Logger
 	cancel           context.CancelFunc
 	shutdown         chan os.Signal
-	services         map[any]any
-	servicesMu       sync.RWMutex
+	services         atomic.Pointer[map[any]any] // copied on write, so reads take no lock
+	servicesMu       sync.Mutex                  // serializes writers
 	router           *Router
 	before           []HandlerFunc
 	after            []HandlerFunc
@@ -84,10 +86,10 @@ func NewApp(options ...Option) *App {
 	app := &App{
 		logger:       slog.Default().WithGroup("surf"),
 		router:       NewRouter(),
-		services:     make(map[any]any),
 		serverConfig: DefaultServerConfig(),
 		acceptQuery:  defaultAcceptQuery,
 	}
+	app.services.Store(&map[any]any{})
 
 	for _, opt := range options {
 		opt(app)
@@ -178,18 +180,26 @@ func (app *App) Serve() error {
 	return nil
 }
 
-// Set registers a service in the application's service container (thread-safe)
+// Set registers a service in the application's service container (thread-safe).
+// Each call copies the container so that reads need no lock: register services at
+// startup rather than on every request.
 func (app *App) Set(key any, service any) {
 	app.servicesMu.Lock()
-	app.services[key] = service
-	app.servicesMu.Unlock()
+	defer app.servicesMu.Unlock()
+	next := map[any]any{}
+	if cur := app.services.Load(); cur != nil {
+		maps.Copy(next, *cur)
+	}
+	next[key] = service
+	app.services.Store(&next)
 }
 
 // GetService retrieves a service from the application's service container (thread-safe)
 func (app *App) GetService(key any) any {
-	app.servicesMu.RLock()
-	defer app.servicesMu.RUnlock()
-	return app.services[key]
+	if cur := app.services.Load(); cur != nil {
+		return (*cur)[key]
+	}
+	return nil
 }
 
 // Cleanup stops signal notification and cancels context

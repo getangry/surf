@@ -14,7 +14,7 @@ func TestNewAppDefaults(t *testing.T) {
 	if app.router == nil {
 		t.Error("router should not be nil")
 	}
-	if app.services == nil {
+	if app.services.Load() == nil {
 		t.Error("services should not be nil")
 	}
 	if app.logger == nil {

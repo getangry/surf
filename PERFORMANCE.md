@@ -34,6 +34,35 @@ go test -bench='BenchmarkParamRoute/surf-fast' -cpuprofile=cpu.prof -run='^$' -b
 go tool pprof -top -cum cpu.prof
 ```
 
+## Convenience layers
+
+`BenchmarkBoilerplate` measures each helper and middleware on its own (Apple
+M4, Go 1.27, mock writer; medians of 6 runs):
+
+| Layer | Before | After | Allocs |
+|---|---|---|---|
+| Prefixed request ID | 1185 ns | 327 ns | 12 → 5 |
+| CORS | 220 ns | 93 ns | 6 → 1 |
+| Request logger, level disabled | 167 ns | 150 ns | 2 → 1 |
+| Service lookup, 10 cores | 102 ns | 9 ns | 0 |
+| JSON, `HandleQuery` | 244 ns | 254 ns | 3 |
+| Full stack | 2510 ns | 1373 ns | 23 → 10 |
+
+Three savings were tried and removed because they changed behavior. Building
+the `CtxMiddleware` chain once per route shared any state a middleware keeps
+outside the handler it returns, across requests. Skipping the
+response wrapper when the log level is disabled hid `*ResponseWriter` from inner
+middleware. Reusing that wrapper in `MetricsRegistry` leaked values set by inner
+middleware into the outer request log.
+
+Still expensive: `RequestLoggerInjector` (17 allocs with a request ID; it
+builds a logger even if the handler never logs), `Timeout` (10 allocs), and
+the lock in `MetricsRegistry` under parallel load.
+
+```sh
+go test -run '^$' -bench BenchmarkBoilerplate -benchmem .
+```
+
 ## Original profile findings
 
 CPU profile of `BenchmarkParamRoute/surf-fast` when the roadmap was written,
