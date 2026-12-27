@@ -180,7 +180,9 @@ func (app *App) Serve() error {
 	return nil
 }
 
-// Set registers a service in the application's service container (thread-safe)
+// Set registers a service in the application's service container (thread-safe).
+// Each call copies the container so that reads need no lock: register services at
+// startup rather than on every request.
 func (app *App) Set(key any, service any) {
 	app.servicesMu.Lock()
 	defer app.servicesMu.Unlock()

@@ -5,7 +5,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -91,15 +94,21 @@ func TestServicesConcurrentReadWrite(t *testing.T) {
 	}
 }
 
-func TestRequestLoggerDisabledLevelStillServes(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	h := RequestLogger(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTeapot)
-	}))
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-	if w.Code != http.StatusTeapot {
-		t.Errorf("status = %d, want 418", w.Code)
+// What a handler sees must not depend on the log level.
+func TestRequestLoggerWrapsWriterAtEveryLevel(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelError} {
+		logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: level}))
+		h := RequestLogger(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if rw, ok := w.(*ResponseWriter); !ok || rw.StartTime.IsZero() {
+				t.Errorf("level %v: writer is %T, want a timed *ResponseWriter", level, w)
+			}
+			w.WriteHeader(http.StatusTeapot)
+		}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Code != http.StatusTeapot {
+			t.Errorf("level %v: status = %d, want 418", level, w.Code)
+		}
 	}
 }
 
@@ -118,11 +127,34 @@ func TestBoilerplateAllocations(t *testing.T) {
 		fn   func()
 	}{
 		{"cors", 1, func() { cors.ServeHTTP(w, r) }},
-		{"disabled request logger", 0, func() { logger.ServeHTTP(w, r) }},
+		{"disabled request logger", 1, func() { logger.ServeHTTP(w, r) }},
 		{"prefixed request id", 2, func() { generateRequestID("api") }},
 	} {
 		if got := testing.AllocsPerRun(200, tc.fn); got > tc.max {
 			t.Errorf("%s: %v allocs, want at most %v", tc.name, got, tc.max)
 		}
+	}
+}
+
+func TestRequestIDFormat(t *testing.T) {
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		t.Skip("no hostname on this machine")
+	}
+	want := regexp.MustCompile("^api-" + regexp.QuoteMeta(hostname) + "-[0-9a-f]{32}$")
+	if id := generateRequestID("api"); !want.MatchString(id) {
+		t.Errorf("id %q does not match %s", id, want)
+	}
+}
+
+// Custom data set on the wrapped writer must still reach the log entry.
+func TestRequestLoggerIncludesCustomData(t *testing.T) {
+	var out strings.Builder
+	h := RequestLogger(slog.New(slog.NewTextHandler(&out, nil)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(*ResponseWriter).Set("tenant", "acme")
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if !strings.Contains(out.String(), "tenant=acme") {
+		t.Errorf("custom data missing from log entry: %s", out.String())
 	}
 }

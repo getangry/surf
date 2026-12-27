@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -614,12 +614,21 @@ func RequestID(prefix string) func(http.Handler) http.Handler {
 	}
 }
 
-// cachedHostname looks the hostname up once: it is a system call, and request
-// IDs need it on every request.
-var cachedHostname = sync.OnceValue(func() string {
-	hostname, _ := os.Hostname()
-	return hostname
-})
+// hostnameCache holds the hostname after the first successful lookup. It is a
+// system call, and request IDs need it on every request.
+var hostnameCache atomic.Pointer[string]
+
+func cachedHostname() string {
+	if h := hostnameCache.Load(); h != nil {
+		return *h
+	}
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "" // not cached, so the next request tries again
+	}
+	hostnameCache.Store(&h)
+	return h
+}
 
 // generateRequestID creates a unique request ID with sufficient entropy
 func generateRequestID(prefix string) string {
@@ -683,12 +692,6 @@ func RequestLoggerWithOptions(opts *RequestLoggerOptions) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Nothing would be logged, so skip the bookkeeping.
-			if !opts.Logger.Enabled(context.Background(), opts.Level) {
-				next.ServeHTTP(w, r)
-				return
-			}
-
 			// Wrap the response writer
 			rw := NewResponseWriter(w)
 			rw.StartTime = time.Now()

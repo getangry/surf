@@ -11,7 +11,8 @@ All notable changes to Surf are documented in this file.
 - **A failed JSON encode now returns a 500.** `JSON` and its helpers sent the
   status line before encoding, so an unencodable value (a `NaN`, a channel)
   gave the client a `200` with an empty body and bypassed the error renderer.
-  The value is now encoded first; nothing is sent if that fails.
+  The value is now encoded first. An error status (400 and up) is still sent
+  as before, without a body, so discarding the error never yields a `200`.
 
 ### Routing
 
@@ -52,10 +53,9 @@ All notable changes to Surf are documented in this file.
 #### Performance
 
 - **Cheaper middleware.** A stack of recovery, prefixed request ID, request
-  logger, metrics and CORS drops from 23 to 9 allocations per request. The
+  logger, metrics and CORS drops from 23 to 10 allocations per request. The
   hostname in request IDs is read once per process, CORS values share one
-  allocation, a request logger whose level is disabled does no work, and
-  service lookups take no lock.
+  allocation, the request logger no longer copies an empty map, and service lookups take no lock.
 - **`CtxMiddleware` is composed once, at registration**, instead of on every
   request. Middleware that kept per-request state outside the `CtxHandler` it
   returns must move that state inside.
